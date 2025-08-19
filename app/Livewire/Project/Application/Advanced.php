@@ -67,6 +67,11 @@ class Advanced extends Component
     #[Validate(['boolean'])]
     public bool $isConnectToDockerNetworkEnabled = false;
 
+    #[Validate(['boolean'])]
+    public bool $isGitCleanupEnabled = true;
+
+    public bool $showGitRemovalWarningModal = false;
+
     public function mount()
     {
         try {
@@ -99,6 +104,7 @@ class Advanced extends Component
             $this->application->settings->is_raw_compose_deployment_enabled = $this->isRawComposeDeploymentEnabled;
             $this->application->settings->connect_to_docker_network = $this->isConnectToDockerNetworkEnabled;
             $this->application->settings->disable_build_cache = $this->disableBuildCache;
+            $this->application->settings->is_git_cleanup_enabled = $this->isGitCleanupEnabled;
             $this->application->settings->save();
         } else {
             $this->isForceHttpsEnabled = $this->application->isForceHttpsEnabled();
@@ -121,7 +127,41 @@ class Advanced extends Component
             $this->isRawComposeDeploymentEnabled = $this->application->settings->is_raw_compose_deployment_enabled;
             $this->isConnectToDockerNetworkEnabled = $this->application->settings->connect_to_docker_network;
             $this->disableBuildCache = $this->application->settings->disable_build_cache;
+            $this->isGitCleanupEnabled = $this->application->settings->is_git_cleanup_enabled ?? false;
         }
+    }
+
+    public function handleGitCleanupToggle()
+    {
+        if ($this->isGitCleanupEnabled) {
+            $this->showGitRemovalWarningModal = true;
+
+        } else {
+            $this->updateGitCleanupSetting(true);
+        }
+    }
+
+    public function confirmGitRemoval()
+    {
+
+        $this->updateGitCleanupSetting(false);
+        $this->showGitRemovalWarningModal = false;
+        $this->dispatch('success', '.git removal disabled.');
+    }
+
+    public function cancelGitRemoval()
+    {
+        // User canceled unchecking, keep checkbox checked
+        $this->isGitCleanupEnabled = true;
+        $this->showGitRemovalWarningModal = false;
+    }
+
+    protected function updateGitCleanupSetting($value)
+    {
+        $this->application->settings->is_git_cleanup_enabled = $value;
+        $this->application->settings->save();
+        $this->isGitCleanupEnabled = $value;
+        $this->dispatch('saved');
     }
 
     private function resetDefaultLabels()

@@ -62,14 +62,42 @@
             <x-forms.checkbox helper="Drain logs to your configured log drain endpoint in your Server settings."
                 instantSave id="isLogDrainEnabled" label="Drain Logs" />
             @if ($application->git_based())
-                <h3>Git</h3>
-                <x-forms.checkbox instantSave id="isGitSubmodulesEnabled" label="Submodules"
-                    helper="Allow Git Submodules during build process." />
-                <x-forms.checkbox instantSave id="isGitLfsEnabled" label="LFS"
-                    helper="Allow Git LFS during build process." />
-            @endif
-        </div>
+    <h3>Git</h3>
+    <x-forms.checkbox instantSave id="isGitSubmodulesEnabled" label="Submodules"
+        helper="Allow Git Submodules during build process." />
+    <x-forms.checkbox instantSave id="isGitLfsEnabled" label="LFS"
+        helper="Allow Git LFS during build process." />
+        
+    <!-- .git Removal Checkbox with Warning Modal -->
+    <x-forms.checkbox 
+        id="isGitCleanupEnabled" 
+        label="Remove .git after import"
+        helper="If enabled, the .git directory will be removed from the deployment folder after importing the repository."
+        wire:model="isGitCleanupEnabled"
+        wire:click.prevent="handleGitCleanupToggle"
+    />
 
+    <!-- Warning Modal using same component as dashboard -->
+    <x-modal-confirmation 
+        title="Security Warning: Remove .git Folder?" 
+        buttonTitle="I Understand - Do not Remove .git" 
+        isErrorButton
+        submitAction="confirmGitRemoval" 
+        :actions="[
+            'Exposes your full source code, commit history, and even deleted files to the public',
+            'Often .git contains secrets or SSH keys from git or other services', 
+            'This action cannot be undone once performed',
+            'Proceed only if you understand the risks'
+        ]" 
+        :confirmWithText="false" 
+        :confirmWithPassword="false"
+        step2ButtonText="Do not Remove .git Folder" 
+        :dispatchEvent="true"
+        dispatchEventType="success" 
+        dispatchEventMessage="Git cleanup enabled successfully." 
+    />
+@endif
+        </div>
     </div>
     <form wire:submit="submit" class="flex flex-col gap-2">
         @if ($application->build_pack !== 'dockercompose')
