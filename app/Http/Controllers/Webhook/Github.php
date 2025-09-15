@@ -79,6 +79,8 @@ class Github extends Controller
                 $pull_request_html_url = data_get($payload, 'pull_request.html_url');
                 $branch = data_get($payload, 'pull_request.head.ref');
                 $base_branch = data_get($payload, 'pull_request.base.ref');
+                $before_sha = data_get($payload, 'before');
+                $after_sha = data_get($payload, 'after', data_get($payload, 'pull_request.head.sha'));
                 $author_association = data_get($payload, 'pull_request.author_association');
             }
             if (! $branch) {
@@ -94,7 +96,7 @@ class Github extends Controller
             if ($x_github_event === 'pull_request') {
                 $applications = $applications->where('git_branch', $base_branch)->get();
                 if ($applications->isEmpty()) {
-                    return response("Nothing to do. No applications found with branch '$base_branch'.");
+                    return response("Nothing to do. No applications found for repo $full_name and branch '$base_branch'.");
                 }
             }
             $applicationsByServer = $applications->groupBy(function ($app) {
@@ -177,6 +179,7 @@ class Github extends Controller
                     if ($x_github_event === 'pull_request') {
                         if ($action === 'opened' || $action === 'synchronize' || $action === 'reopened') {
                             if ($application->isPRDeployable()) {
+
                                 // Check if PR deployments from public contributors are restricted
                                 if (! $application->settings->is_pr_deployments_public_enabled) {
                                     $trustedAssociations = ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR'];
@@ -190,75 +193,108 @@ class Github extends Controller
                                         continue;
                                     }
                                 }
-                                $deployment_uuid = new Cuid2;
-                                $found = ApplicationPreview::where('application_id', $application->id)->where('pull_request_id', $pull_request_id)->first();
-                                if (! $found) {
-                                    if ($application->build_pack === 'dockercompose') {
-                                        $pr_app = ApplicationPreview::create([
-                                            'git_type' => 'github',
-                                            'application_id' => $application->id,
-                                            'pull_request_id' => $pull_request_id,
-                                            'pull_request_html_url' => $pull_request_html_url,
-                                            'docker_compose_domains' => $application->docker_compose_domains,
-                                        ]);
-                                        $pr_app->generate_preview_fqdn_compose();
-                                    } else {
-                                        $pr_app = ApplicationPreview::create([
-                                            'git_type' => 'github',
-                                            'application_id' => $application->id,
-                                            'pull_request_id' => $pull_request_id,
-                                            'pull_request_html_url' => $pull_request_html_url,
-                                        ]);
-                                        $pr_app->generate_preview_fqdn();
-                                    }
+
+                                // Get changed files for watch path filtering
+                                $changed_files = collect();
+                                $repository_parts = explode('/', $full_name);
+                                $owner = $repository_parts[0] ?? '';
+                                $repo = $repository_parts[1] ?? '';
+
+                                if ($action === 'synchronize' && $before_sha && $after_sha) {
+                                    // For synchronize events, get files changed between before and after commits
+                                    $changed_files = collect(getGithubCommitRangeFiles(null, $owner, $repo, $before_sha, $after_sha));
+                                } elseif ($action === 'opened' || $action === 'reopened') {
+                                    // For opened/reopened events, get all files in the PR
+                                    $changed_files = collect(getGithubPullRequestFiles(null, $owner, $repo, $pull_request_id));
                                 }
 
-                                $result = queue_application_deployment(
-                                    application: $application,
-                                    pull_request_id: $pull_request_id,
-                                    deployment_uuid: $deployment_uuid,
-                                    force_rebuild: false,
-                                    commit: data_get($payload, 'head.sha', 'HEAD'),
-                                    is_webhook: true,
-                                    git_type: 'github'
-                                );
-                                if ($result['status'] === 'skipped') {
-                                    $return_payloads->push([
-                                        'application' => $application->name,
-                                        'status' => 'skipped',
-                                        'message' => $result['message'],
-                                    ]);
+                                // Apply watch path filtering
+                                $is_watch_path_triggered = $application->isWatchPathsTriggered($changed_files);
+                                if ($is_watch_path_triggered || is_null($application->watch_paths)) {
+                                    $deployment_uuid = new Cuid2;
+                                    $found = ApplicationPreview::where('application_id', $application->id)->where('pull_request_id', $pull_request_id)->first();
+                                    if (! $found) {
+                                        if ($application->build_pack === 'dockercompose') {
+                                            $pr_app = ApplicationPreview::create([
+                                                'git_type' => 'github',
+                                                'application_id' => $application->id,
+                                                'pull_request_id' => $pull_request_id,
+                                                'pull_request_html_url' => $pull_request_html_url,
+                                                'docker_compose_domains' => $application->docker_compose_domains,
+                                            ]);
+                                            $pr_app->generate_preview_fqdn_compose();
+                                        } else {
+                                            $pr_app = ApplicationPreview::create([
+                                                'git_type' => 'github',
+                                                'application_id' => $application->id,
+                                                'pull_request_id' => $pull_request_id,
+                                                'pull_request_html_url' => $pull_request_html_url,
+                                            ]);
+                                            $pr_app->generate_preview_fqdn();
+                                        }
+                                    }
+
+                                    $result = queue_application_deployment(
+                                        application: $application,
+                                        pull_request_id: $pull_request_id,
+                                        deployment_uuid: $deployment_uuid,
+                                        force_rebuild: false,
+                                        commit: data_get($payload, 'head.sha', 'HEAD'),
+                                        is_webhook: true,
+                                        git_type: 'github'
+                                    );
+                                    if ($result['status'] === 'skipped') {
+                                        $return_payloads->push([
+                                            'application' => $application->name,
+                                            'status' => 'skipped',
+                                            'message' => $result['message'],
+                                        ]);
+                                    } else {
+                                        $return_payloads->push([
+                                            'application' => $application->name,
+                                            'status' => 'success',
+                                            'message' => 'Preview deployment queued.',
+                                        ]);
+                                    }
                                 } else {
+                                    $paths = str($application->watch_paths)->explode("\n");
                                     $return_payloads->push([
-                                        'application' => $application->name,
-                                        'status' => 'success',
-                                        'message' => 'Preview deployment queued.',
+                                        'status' => 'failed',
+                                        'message' => 'Changed files do not match watch paths. Ignoring deployment.',
+                                        'application_uuid' => $application->uuid,
+                                        'application_name' => $application->name,
+                                        'details' => [
+                                            'changed_files' => $changed_files,
+                                            'watch_paths' => $paths,
+                                        ],
                                     ]);
                                 }
-                            } else {
-                                $return_payloads->push([
-                                    'application' => $application->name,
-                                    'status' => 'failed',
-                                    'message' => 'Preview deployments disabled.',
-                                ]);
                             }
+                        } else {
+                            $return_payloads->push([
+                                'application' => $application->name,
+                                'status' => 'failed',
+                                'message' => 'Preview deployments disabled.',
+                            ]);
                         }
-                        if ($action === 'closed') {
-                            $found = ApplicationPreview::where('application_id', $application->id)->where('pull_request_id', $pull_request_id)->first();
-                            if ($found) {
-                                DeleteResourceJob::dispatch($found);
-                                $return_payloads->push([
-                                    'application' => $application->name,
-                                    'status' => 'success',
-                                    'message' => 'Preview deployment closed.',
-                                ]);
-                            } else {
-                                $return_payloads->push([
-                                    'application' => $application->name,
-                                    'status' => 'failed',
-                                    'message' => 'No preview deployment found.',
-                                ]);
-                            }
+                    }
+                    if ($action === 'closed') {
+                        $found = ApplicationPreview::where('application_id', $application->id)->where('pull_request_id', $pull_request_id)->first();
+                        if ($found) {
+                            $found->delete();
+                            $container_name = generateApplicationContainerName($application, $pull_request_id);
+                            instant_remote_process(["docker rm -f $container_name"], $application->destination->server);
+                            $return_payloads->push([
+                                'application' => $application->name,
+                                'status' => 'success',
+                                'message' => 'Preview deployment closed.',
+                            ]);
+                        } else {
+                            $return_payloads->push([
+                                'application' => $application->name,
+                                'status' => 'failed',
+                                'message' => 'No preview deployment found.',
+                            ]);
                         }
                     }
                 }
@@ -346,6 +382,8 @@ class Github extends Controller
                 $pull_request_html_url = data_get($payload, 'pull_request.html_url');
                 $branch = data_get($payload, 'pull_request.head.ref');
                 $base_branch = data_get($payload, 'pull_request.base.ref');
+                $before_sha = data_get($payload, 'before');
+                $after_sha = data_get($payload, 'after', data_get($payload, 'pull_request.head.sha'));
                 $author_association = data_get($payload, 'pull_request.author_association');
             }
             if (! $id || ! $branch) {
@@ -425,6 +463,7 @@ class Github extends Controller
                     if ($x_github_event === 'pull_request') {
                         if ($action === 'opened' || $action === 'synchronize' || $action === 'reopened') {
                             if ($application->isPRDeployable()) {
+
                                 // Check if PR deployments from public contributors are restricted
                                 if (! $application->settings->is_pr_deployments_public_enabled) {
                                     $trustedAssociations = ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR'];
@@ -438,36 +477,68 @@ class Github extends Controller
                                         continue;
                                     }
                                 }
-                                $deployment_uuid = new Cuid2;
-                                $found = ApplicationPreview::where('application_id', $application->id)->where('pull_request_id', $pull_request_id)->first();
-                                if (! $found) {
-                                    ApplicationPreview::create([
-                                        'git_type' => 'github',
-                                        'application_id' => $application->id,
-                                        'pull_request_id' => $pull_request_id,
-                                        'pull_request_html_url' => $pull_request_html_url,
-                                    ]);
+
+                                // Get changed files for watch path filtering
+                                $changed_files = collect();
+                                $full_name = data_get($payload, 'repository.full_name');
+                                $repository_parts = explode('/', $full_name);
+                                $owner = $repository_parts[0] ?? '';
+                                $repo = $repository_parts[1] ?? '';
+
+                                if ($action === 'synchronize' && $before_sha && $after_sha) {
+                                    // For synchronize events, get files changed between before and after commits
+                                    $changed_files = collect(getGithubCommitRangeFiles($github_app, $owner, $repo, $before_sha, $after_sha));
+                                } elseif ($action === 'opened' || $action === 'reopened') {
+                                    // For opened/reopened events, get all files in the PR
+                                    $changed_files = collect(getGithubPullRequestFiles($github_app, $owner, $repo, $pull_request_id));
                                 }
-                                $result = queue_application_deployment(
-                                    application: $application,
-                                    pull_request_id: $pull_request_id,
-                                    deployment_uuid: $deployment_uuid,
-                                    force_rebuild: false,
-                                    commit: data_get($payload, 'head.sha', 'HEAD'),
-                                    is_webhook: true,
-                                    git_type: 'github'
-                                );
-                                if ($result['status'] === 'skipped') {
-                                    $return_payloads->push([
-                                        'application' => $application->name,
-                                        'status' => 'skipped',
-                                        'message' => $result['message'],
-                                    ]);
+
+                                // Apply watch path filtering
+                                $is_watch_path_triggered = $application->isWatchPathsTriggered($changed_files);
+                                if ($is_watch_path_triggered || is_null($application->watch_paths)) {
+                                    $deployment_uuid = new Cuid2;
+                                    $found = ApplicationPreview::where('application_id', $application->id)->where('pull_request_id', $pull_request_id)->first();
+                                    if (! $found) {
+                                        ApplicationPreview::create([
+                                            'git_type' => 'github',
+                                            'application_id' => $application->id,
+                                            'pull_request_id' => $pull_request_id,
+                                            'pull_request_html_url' => $pull_request_html_url,
+                                        ]);
+                                    }
+                                    $result = queue_application_deployment(
+                                        application: $application,
+                                        pull_request_id: $pull_request_id,
+                                        deployment_uuid: $deployment_uuid,
+                                        force_rebuild: false,
+                                        commit: data_get($payload, 'head.sha', 'HEAD'),
+                                        is_webhook: true,
+                                        git_type: 'github'
+                                    );
+                                    if ($result['status'] === 'skipped') {
+                                        $return_payloads->push([
+                                            'application' => $application->name,
+                                            'status' => 'skipped',
+                                            'message' => $result['message'],
+                                        ]);
+                                    } else {
+                                        $return_payloads->push([
+                                            'application' => $application->name,
+                                            'status' => 'success',
+                                            'message' => 'Preview deployment queued.',
+                                        ]);
+                                    }
                                 } else {
+                                    $paths = str($application->watch_paths)->explode("\n");
                                     $return_payloads->push([
-                                        'application' => $application->name,
-                                        'status' => 'success',
-                                        'message' => 'Preview deployment queued.',
+                                        'status' => 'failed',
+                                        'message' => 'Changed files do not match watch paths. Ignoring deployment.',
+                                        'application_uuid' => $application->uuid,
+                                        'application_name' => $application->name,
+                                        'details' => [
+                                            'changed_files' => $changed_files,
+                                            'watch_paths' => $paths,
+                                        ],
                                     ]);
                                 }
                             } else {
