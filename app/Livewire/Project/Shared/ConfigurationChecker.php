@@ -12,6 +12,7 @@ use App\Models\StandaloneMongodb;
 use App\Models\StandaloneMysql;
 use App\Models\StandalonePostgresql;
 use App\Models\StandaloneRedis;
+use Auth;
 use Livewire\Component;
 
 class ConfigurationChecker extends Component
@@ -22,11 +23,11 @@ class ConfigurationChecker extends Component
 
     public function getListeners()
     {
-        $teamId = auth()->user()->currentTeam()->id;
+        $teamId = Auth::user()->currentTeam()->id;
 
         return [
-            "echo-private:team.{$teamId},ApplicationConfigurationChanged" => 'configurationChanged',
-            'configurationChanged' => 'configurationChanged',
+            "echo-private:team.{$teamId},ServiceStatusChanged" => 'configurationChanged',
+            'configurationChanged',
         ];
     }
 
