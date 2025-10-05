@@ -1390,7 +1390,7 @@ class ApplicationDeploymentJob implements ShouldBeEncrypted, ShouldQueue
                 $counter = 1;
                 $this->application_deployment_queue->addLogEntry('Waiting for healthcheck to pass on the new container.');
                 if ($this->full_healthcheck_url && ! $this->application->custom_healthcheck_found) {
-                    $this->application_deployment_queue->addLogEntry("Healthcheck URL (inside the container): {$this->full_healthcheck_url}");
+                    $this->application_deployment_queue->addLogEntry("Healthcheck URL (inside the container): {$this->full_healthcheck_url} with {$this->application->health_check_return_code} return code.");
                 }
                 $this->application_deployment_queue->addLogEntry("Waiting for the start period ({$this->application->health_check_start_period} seconds) before starting healthcheck.");
                 $sleeptime = 0;
@@ -2285,17 +2285,27 @@ class ApplicationDeploymentJob implements ShouldBeEncrypted, ShouldQueue
         if ($this->application->settings->is_static || $this->application->build_pack === 'static') {
             $health_check_port = 80;
         }
+
+        // Build the health check URL
+        $url = "{$this->application->health_check_scheme}://{$this->application->health_check_host}:{$health_check_port}";
         if ($this->application->health_check_path) {
-            $this->full_healthcheck_url = "{$this->application->health_check_method}: {$this->application->health_check_scheme}://{$this->application->health_check_host}:{$health_check_port}{$this->application->health_check_path}";
-            $generated_healthchecks_commands = [
-                "curl -s -X {$this->application->health_check_method} -f {$this->application->health_check_scheme}://{$this->application->health_check_host}:{$health_check_port}{$this->application->health_check_path} > /dev/null || wget -q -O- {$this->application->health_check_scheme}://{$this->application->health_check_host}:{$health_check_port}{$this->application->health_check_path} > /dev/null || exit 1",
-            ];
-        } else {
-            $this->full_healthcheck_url = "{$this->application->health_check_method}: {$this->application->health_check_scheme}://{$this->application->health_check_host}:{$health_check_port}/";
-            $generated_healthchecks_commands = [
-                "curl -s -X {$this->application->health_check_method} -f {$this->application->health_check_scheme}://{$this->application->health_check_host}:{$health_check_port}/ > /dev/null || wget -q -O- {$this->application->health_check_scheme}://{$this->application->health_check_host}:{$health_check_port}/ > /dev/null || exit 1",
-            ];
+            $url .= $this->application->health_check_path;
         }
+        $this->full_healthcheck_url = "{$this->application->health_check_method}: {$url}";
+        $expected_return_code = $this->application->health_check_return_code ?? 200;
+        $curl_cmd = "curl -s -X {$this->application->health_check_method} -o /dev/null -w '%{http_code}' {$url} | grep -q '^{$expected_return_code}$'";
+        $wget_method = '';
+        if ($this->application->health_check_method === 'POST') {
+            $wget_method = '--post-data=""';
+        } elseif ($this->application->health_check_method === 'PUT') {
+            $wget_method = '--post-data=""';
+        } elseif ($this->application->health_check_method === 'DELETE') {
+            $wget_method = '--post-data=""';
+        }
+        $wget_cmd = "wget -q -O /dev/null -S --spider {$wget_method} {$url} 2>&1 | grep -q 'HTTP/[0-9.]* {$expected_return_code}'";
+        $generated_healthchecks_commands = [
+            "($curl_cmd) || ($wget_cmd) || exit 1",
+        ];
 
         return implode(' ', $generated_healthchecks_commands);
     }
