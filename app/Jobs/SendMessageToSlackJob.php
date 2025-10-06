@@ -23,38 +23,23 @@ class SendMessageToSlackJob implements ShouldQueue
 
     public function handle(): void
     {
+        $username = config('app.name');
+        $appUrl = config('app.url');
+        $iconUrl = ($appUrl && !str_contains($appUrl, 'localhost') && !str_contains($appUrl, '127.0.0.1'))
+            ? $appUrl . '/coolify-transparent.png'
+            : 'https://coolify.io/docs/coolify-logo-transparent.png';
+
         Http::post($this->webhookUrl, [
-            'text' => $this->message->title,
-            'blocks' => [
+            "username" => $username,
+            "icon_url" => $iconUrl,
+            "attachments" => [
                 [
-                    'type' => 'section',
-                    'text' => [
-                        'type' => 'plain_text',
-                        'text' => 'Coolify Notification',
-                    ],
-                ],
-            ],
-            'attachments' => [
-                [
-                    'color' => $this->message->color,
-                    'blocks' => [
-                        [
-                            'type' => 'header',
-                            'text' => [
-                                'type' => 'plain_text',
-                                'text' => $this->message->title,
-                            ],
-                        ],
-                        [
-                            'type' => 'section',
-                            'text' => [
-                                'type' => 'mrkdwn',
-                                'text' => $this->message->description,
-                            ],
-                        ],
-                    ],
-                ],
-            ],
+                    "title" => $this->message->title,
+                    "color" => $this->message->color,
+                    "text" => $this->message->description,
+                    "footer" => $username
+                ]
+            ]
         ]);
     }
 }
